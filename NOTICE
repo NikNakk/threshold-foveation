@@ -1,0 +1,9 @@
+The Metal coordinate-table implementation is adapted from the experimental
+DXMT winemetal Unix bridge (src/winemetal/unix/winemetal_unix.c), maintained in
+the local macOS-wine-xr workspace. The Metal implementation and the resulting
+combined dynamic library are licensed LGPL-2.1-or-later; see COPYING.LIB.
+Original DXMT copyright: (c) 2023-2026 Feifan He for CodeWeavers.
+Additional implementation: (c) 2026 Nick Kennedy.
+The standalone C ABI header and source-selection implementation are MIT.
+The original experimental DXMT checkout is unchanged. A shared-helper adapter
+is maintained in a separate checkout of the permitted DXMT development fork.

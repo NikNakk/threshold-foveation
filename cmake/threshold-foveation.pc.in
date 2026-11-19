@@ -1,0 +1,9 @@
+prefix=${pcfiledir}/../..
+libdir=${prefix}/@CMAKE_INSTALL_LIBDIR@
+includedir=${prefix}/@CMAKE_INSTALL_INCLUDEDIR@
+
+Name: threshold-foveation
+Description: Shared foveation source and Metal map helpers
+Version: @PROJECT_VERSION@
+Libs: -L${libdir} -lthreshold_foveation
+Cflags: -I${includedir}
