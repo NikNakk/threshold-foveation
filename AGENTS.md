@@ -12,3 +12,9 @@ and both arm64/x86_64 slices when changing packaging.
 
 Do not add game-specific policy or integration patches here. End-to-end harnesses
 and driver adapters belong in their integration repositories.
+
+Owner-requested exception: `integrations/threshold-runtime/` is a review snapshot
+of the existing runtime integration work. Keep it outside the library build and
+install, preserve upstream ownership/licensing, and distinguish historical desktop
+measurements from headset acceptance. This exception does not move driver or
+game policy into the shared library API.

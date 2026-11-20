@@ -81,3 +81,9 @@ The Metal implementation and resulting combined macOS dylib are
 LGPL-2.1-or-later, with coordinate-table construction adapted from DXMT. The
 standalone C header, source-precedence core and build/test scaffolding are MIT.
 See file headers, `NOTICE`, `COPYING.LIB` and `LICENSE.MIT`.
+
+## Integration review snapshot
+
+The [PSVR2 foveation review bundle](integrations/threshold-runtime/README.md)
+collects the current integration patches, profile study, benchmark evidence and
+headset launcher. It is separate from the library build and installed ABI.

@@ -1,0 +1,515 @@
+diff --git a/android/gles_metal.m b/android/gles_metal.m
+index e1e8fdb..16e7058 100644
+--- a/android/gles_metal.m
++++ b/android/gles_metal.m
+@@ -13,6 +13,8 @@
+ // queue, so at release ANGLE signals a shared event and the application queue
+ // encodes a wait for it first. No glFinish and no CPU wait are added here.
+ #include "gles_metal.h"
++#include "monado_foveation.h"
++#include <mach-o/dyld.h>
+ typedef void *jobject;
+ typedef void *EGLDisplay;
+ typedef void *EGLConfig;
+@@ -142,6 +144,14 @@ static int zink_zero_copy(void) {
+     PFN_xrAcquireSwapchainImage acquire;
+     PFN_xrReleaseSwapchainImage release;
+     PFN_xrEndFrame end_frame;
++    PFN_xrWaitSwapchainImage wait;
++    PFN_xrCreateFoveationProfileFB create_profile;
++    PFN_xrUpdateSwapchainFB update;
++    qxr_get_foveation_metal_fn get_map;
++    PFN_xrGetFoveationEyeTrackedStateMETA get_eye;
++    XrFoveationProfileFB profile;
++    int foveation;
++    int (*set_texture_map)(void *, void *);
+ };
+ 
+ struct chain {
+@@ -164,6 +174,8 @@ static int zink_zero_copy(void) {
+     uint32_t fifo[MAX_IMAGES];
+     unsigned head, queued;
+     unsigned releases;
++    int view_known;
++    uint32_t view_index;
+     // Zink: each slice's exported MTLTexture, and the runtime image it is blitted to.
+     id<MTLTexture> exported[MAX_IMAGES][MAX_LAYERS];
+     id<MTLTexture> runtime[MAX_IMAGES];
+@@ -334,7 +346,7 @@ static XrResult resolve_session_procs(XrInstance instance, struct session *s) {
+         XR_FAILED(r = host_proc(instance, "xrReleaseSwapchainImage", &s->release)) ||
+         XR_FAILED(r = host_proc(instance, "xrEndFrame", &s->end_frame)))
+         return r;
+-    return XR_SUCCESS;
++    return host_proc(instance, "xrWaitSwapchainImage", &s->wait);
+ }
+ 
+ static XrResult XRAPI_CALL create_session(XrInstance instance, const XrSessionCreateInfo *info, XrSession *out) {
+@@ -370,6 +382,32 @@ static XrResult XRAPI_CALL create_session(XrInstance instance, const XrSessionCr
+         metal.commandQueue = (void *)s->queue;
+         native.next = &metal;
+     }
++    const char *fov = getenv("QXR_GLES_FOVEATION");
++    if (XR_SUCCEEDED(result) && gles && fov && !strcmp(fov, "1")) {
++        if (!zink_zero_copy() || !host_flip || !getenv("KK_METAL_FOVEATION") ||
++            strcmp(getenv("KK_METAL_FOVEATION"), "1")) {
++            say("%s", "foveation requires direct Zink and KK_METAL_FOVEATION=1");
++            result = XR_ERROR_FEATURE_UNSUPPORTED;
++        }
++        for (uint32_t i = 0; XR_SUCCEEDED(result) && i < _dyld_image_count() && !s->set_texture_map; i++) {
++            const char *name = _dyld_get_image_name(i);
++            if (!strstr(name, "libvulkan_kosmickrisp")) continue;
++            void *lib = dlopen(name, RTLD_NOW | RTLD_NOLOAD);
++            if (lib) {
++                *(void **)&s->set_texture_map = dlsym(lib, "kk_metal_foveation_set_texture");
++                dlclose(lib);
++            }
++        }
++        if (XR_SUCCEEDED(result) && !s->set_texture_map) {
++            say("%s", "KosmicKrisp lacks the Monado texture rate-map entry point");
++            result = XR_ERROR_FEATURE_UNSUPPORTED;
++        }
++        if (XR_SUCCEEDED(result)) result = host_proc(instance, "xrCreateFoveationProfileFB", &s->create_profile);
++        if (XR_SUCCEEDED(result)) result = host_proc(instance, "xrUpdateSwapchainFB", &s->update);
++        if (XR_SUCCEEDED(result)) result = host_proc(instance, "xrGetFoveationMetalStateMNDX", &s->get_map);
++        if (XR_SUCCEEDED(result)) result = host_proc(instance, "xrGetFoveationEyeTrackedStateMETA", &s->get_eye);
++        if (XR_SUCCEEDED(result)) s->foveation = 1;
++    }
+     if (XR_SUCCEEDED(result)) result = create(instance, &native, out);
+     if (XR_SUCCEEDED(result)) {
+         s->handle = *out;
+@@ -404,6 +442,8 @@ static void drop_images(struct chain *c, int delete_gl) {
+         say("%s", "swapchain images dropped without a current GL context; their GL names leak");
+     }
+     for (uint32_t i = 0; i < MAX_IMAGES; i++) {
++        if (c->runtime[i] && c->session->set_texture_map)
++            c->session->set_texture_map((void *)c->runtime[i], NULL);
+         [c->runtime[i] release];   // exported textures are borrowed from Zink
+         c->runtime[i] = nil;
+         for (uint32_t l = 0; l < MAX_LAYERS; l++) c->exported[i][l] = nil;
+@@ -486,6 +526,12 @@ static XrResult XRAPI_CALL create_chain(XrSession handle, const XrSwapchainCreat
+             result = XR_ERROR_SWAPCHAIN_FORMAT_UNSUPPORTED;
+         native.usageFlags |= XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_SAMPLED_BIT;
+     }
++    XrSwapchainCreateInfoFoveationFB foveation = {.type = XR_TYPE_SWAPCHAIN_CREATE_INFO_FOVEATION_FB};
++    if (XR_SUCCEEDED(result) && s->foveation) {
++        // Only full-image, separate eye swapchains are supported in this experiment.
++        if (info->arraySize != 1) result = XR_ERROR_FEATURE_UNSUPPORTED;
++        else native.next = &foveation;
++    }
+     if (XR_SUCCEEDED(result)) result = s->create(handle, &native, out);
+     if (XR_SUCCEEDED(result)) {
+         memset(c, 0, sizeof *c);
+@@ -538,12 +584,12 @@ static XrResult build_images(struct chain *c, const XrSwapchainImageMetalKHR *me
+     while (gl.GetError()) {}
+     XrResult result = XR_SUCCESS;
+     for (uint32_t i = 0; i < c->count && XR_SUCCEEDED(result); i++) {
++        c->runtime[i] = [(id<MTLTexture>)metal[i].texture retain];
+         if (zink_exported()) {
+             // One 2D slice per layer, owned by the bridge and sized and formatted
+             // like the runtime image; each slice's MTLTexture is blitted into that
+             // layer of the runtime image at release (the Metal export is 2D-only,
+             // so array swapchains get a slice per layer rather than an array).
+-            c->runtime[i] = [(id<MTLTexture>)metal[i].texture retain];
+             for (uint32_t l = 0; l < c->layers && XR_SUCCEEDED(result); l++) {
+                 gl.GenTextures(1, &c->slice[i][l]);
+                 gl.BindTexture(GL_TEXTURE_2D, c->slice[i][l]);
+@@ -658,6 +704,62 @@ static XrResult XRAPI_CALL acquire_image(XrSwapchain handle, const XrSwapchainIm
+     return result;
+ }
+ 
++// Refresh gaze inside Monado, then select the map before the guest draws.
++static XrResult XRAPI_CALL wait_image(XrSwapchain handle, const XrSwapchainImageWaitInfo *info) {
++    pthread_mutex_lock(&lock);
++    struct chain *c = find_chain(handle);
++    PFN_xrWaitSwapchainImage host = c ? c->session->wait : NULL;
++    pthread_mutex_unlock(&lock);
++    if (!host) return XR_ERROR_HANDLE_INVALID;
++    XrResult result = host(handle, info);
++    if (XR_FAILED(result) || result == XR_TIMEOUT_EXPIRED) return result;
++    pthread_mutex_lock(&lock);
++    if (c->handle != handle || !c->gles || !c->session->foveation || !c->view_known) {
++        pthread_mutex_unlock(&lock);
++        return result;
++    }
++    struct session *s = c->session;
++    if (!c->direct || !c->enumerated || c->queued != 1) result = XR_ERROR_CALL_ORDER_INVALID;
++    if (XR_SUCCEEDED(result) && !s->profile) {
++        XrFoveationEyeTrackedProfileCreateInfoMETA eye = {.type = XR_TYPE_FOVEATION_EYE_TRACKED_PROFILE_CREATE_INFO_META};
++        const char *fixed = getenv("QXR_GLES_FOVEATION_FIXED");
++        XrFoveationLevelProfileCreateInfoFB level = {.type = XR_TYPE_FOVEATION_LEVEL_PROFILE_CREATE_INFO_FB,
++            .next = fixed && !strcmp(fixed, "1") ? NULL : &eye, .level = XR_FOVEATION_LEVEL_HIGH_FB, .dynamic = XR_FOVEATION_DYNAMIC_DISABLED_FB};
++        XrFoveationProfileCreateInfoFB ci = {.type = XR_TYPE_FOVEATION_PROFILE_CREATE_INFO_FB, .next = &level};
++        result = s->create_profile(s->handle, &ci, &s->profile);
++    }
++    if (XR_SUCCEEDED(result)) {
++        XrSwapchainStateFoveationFB update = {.type = XR_TYPE_SWAPCHAIN_STATE_FOVEATION_FB, .profile = s->profile};
++        result = s->update(handle, (const XrSwapchainStateBaseHeaderFB *)&update);
++    }
++    struct qxr_foveation_metal_layout layout = {.type = QXR_TYPE_FOVEATION_METAL_IMAGE_LAYOUT, .vertical_flip = XR_TRUE};
++    struct qxr_foveation_metal_view view = {.view_index = c->view_index,
++        .rect = {.extent = {(int32_t)c->width, (int32_t)c->height}}};
++    struct qxr_foveation_metal_packed_state packed = {.type = QXR_TYPE_FOVEATION_METAL_PACKED_STATE,
++        .next = &layout, .view_count = 1, .views = &view};
++    struct qxr_foveation_metal_state state = {.type = QXR_TYPE_FOVEATION_METAL_STATE, .next = &packed};
++    if (XR_SUCCEEDED(result)) result = s->get_map(handle, c->view_index, 0, &state);
++    if (XR_SUCCEEDED(result)) {
++        uint32_t index = c->fifo[c->head];
++        if (s->set_texture_map((void *)c->runtime[index], state.enabled ? state.map : NULL))
++            result = XR_ERROR_RUNTIME_FAILURE;
++        else if (c->releases < 3 || getenv("QXR_GLES_FOVEATION_TRACE"))
++            printf("gles-metal: Monado map view=%u revision=%u enabled=%u logical=%ux%u physical=%ux%u\n",
++                c->view_index, state.revision, state.enabled, c->width, c->height,
++                state.physical_width, state.physical_height);
++        if (XR_SUCCEEDED(result) && getenv("QXR_GLES_FOVEATION_TRACE")) {
++            XrFoveationEyeTrackedStateMETA eye = {.type = XR_TYPE_FOVEATION_EYE_TRACKED_STATE_META};
++            XrResult r = s->get_eye(s->handle, &eye);
++            printf("gles-metal: Monado eye state result=%d valid=%u centres=%.5f,%.5f/%.5f,%.5f\n", r,
++                (unsigned)(eye.flags & XR_FOVEATION_EYE_TRACKED_STATE_VALID_BIT_META),
++                eye.foveationCenter[0].x, eye.foveationCenter[0].y,
++                eye.foveationCenter[1].x, eye.foveationCenter[1].y);
++        }
++    }
++    pthread_mutex_unlock(&lock);
++    return result;
++}
++
+ // Copy each guest array layer into its imported runtime slice, restoring the
+ // guest's framebuffer bindings and the state glBlitFramebuffer observes.
+ static int copy_layers(struct chain *c, uint32_t index) {
+@@ -859,10 +961,30 @@ static XrResult XRAPI_CALL end_frame(XrSession handle, const XrFrameEndInfo *inf
+         int flips = 0;
+         if (l && l->type == XR_TYPE_COMPOSITION_LAYER_PROJECTION) {
+             const XrCompositionLayerProjection *p = (const void *)l;
++            for (uint32_t v = 0; p->views && v < p->viewCount; v++) {
++                const XrSwapchainSubImage *sub = &p->views[v].subImage;
++                struct chain *c = find_chain(sub->swapchain);
++                if (c && c->session->foveation && c->direct) {
++                    if (sub->imageArrayIndex || sub->imageRect.offset.x || sub->imageRect.offset.y ||
++                        sub->imageRect.extent.width != (int32_t)c->width ||
++                        sub->imageRect.extent.height != (int32_t)c->height ||
++                        (c->view_known && c->view_index != v)) {
++                        pthread_mutex_unlock(&lock);
++                        return XR_ERROR_FEATURE_UNSUPPORTED;
++                    }
++                    c->view_index = v;
++                    c->view_known = 1;
++                }
++            }
+             flips = p->viewCount && p->views && direct_chain(p->views[0].subImage.swapchain);
+             if (flips) { proj[i] = *p; layers[i] = (const void *)&proj[i]; }
+         } else if (l && l->type == XR_TYPE_COMPOSITION_LAYER_QUAD) {
+             const XrCompositionLayerQuad *q = (const void *)l;
++            struct chain *c = find_chain(q->subImage.swapchain);
++            if (c && c->session->foveation && c->view_known) {
++                pthread_mutex_unlock(&lock);
++                return XR_ERROR_FEATURE_UNSUPPORTED;
++            }
+             flips = direct_chain(q->subImage.swapchain);
+             if (flips) { quad[i] = *q; layers[i] = (const void *)&quad[i]; }
+         }
+@@ -892,6 +1014,7 @@ PFN_xrVoidFunction qgm_proc(const char *name) {
+         {"xrDestroySwapchain", (PFN_xrVoidFunction)destroy_chain},
+         {"xrEnumerateSwapchainImages", (PFN_xrVoidFunction)enumerate_images},
+         {"xrAcquireSwapchainImage", (PFN_xrVoidFunction)acquire_image},
++        {"xrWaitSwapchainImage", (PFN_xrVoidFunction)wait_image},
+         {"xrReleaseSwapchainImage", (PFN_xrVoidFunction)release_image},
+         {"xrEndFrame", (PFN_xrVoidFunction)end_frame},
+     };
+diff --git a/android/check_render.py b/android/check_render.py
+index 89a77d7..2d5f72e 100644
+--- a/android/check_render.py
++++ b/android/check_render.py
+@@ -31,7 +31,9 @@ def verify(manifest, summary, client, service):
+         require('gles-metal: release ordered by a Metal shared event' in client and 'no glFinish' in client,
+                 'expected GPU-ordered GLES handoff missing')
+         expected = ('gles-metal: session uses XR_KHR_metal_enable', 'gles-metal: release ordered by a Metal shared event',
+-                    'gles-metal: array swapchain', 'gles-metal: copied swapchain')
++                    'gles-metal: array swapchain', 'gles-metal: copied swapchain',
++                    'gles-metal: Zink direct swapchain:', 'gles-metal: Monado map view=',
++                    'gles-metal: Monado eye state result=')
+         adapter = [line for line in client.splitlines() if line.startswith('gles-metal: ')]
+         require(all(line.startswith(expected) for line in adapter), 'GLES adapter reported a failure')
+         require(manifest['layout'] == 'separate' or any(line.startswith(expected[2]) for line in adapter),
+@@ -41,7 +43,27 @@ def verify(manifest, summary, client, service):
+         sources = re.findall(r'vk-source frame=\d+ eye=(\d) image=\d+ rgba0=\(([^)]+)\) rgbaC=\(([^)]+)\)', service)
+         lit = [(eye, top, centre) for eye, top, centre in sources if centre != '0,0,0,255']
+         require(len(lit) >= 20, 'no source-image orientation samples')
+-        require(all(top == '255,255,255,255' for _, top, _ in lit), 'GLES image is vertically flipped in the runtime')
++        direct = 'gles-metal: Zink direct swapchain:' in client
++        if direct:
++            # Direct Zink stores the GL image upside down; the compositor flips
++            # it by XR_FB_composition_layer_image_layout. Raw source probes
++            # therefore see the bottom colour at row zero.
++            require(all(top == centre for _, top, centre in lit), 'direct GLES source has unexpected orientation')
++        else:
++            require(all(top == '255,255,255,255' for _, top, _ in lit), 'GLES image is vertically flipped in the runtime')
++        if manifest.get('gles_foveation'):
++            maps = re.findall(r'Monado map view=(\d+) revision=\d+ enabled=1 logical=(\d+)x(\d+) physical=(\d+)x(\d+)', client)
++            require(direct and {m[0] for m in maps} == {'0', '1'}, 'missing per-eye Monado rate maps')
++            require(all(int(pw) * int(ph) < int(w) * int(h) for _, w, h, pw, ph in maps),
++                    'Monado maps did not reduce the physical render extent')
++            require('kk-monado: rate mapped pass' in client, 'KosmicKrisp did not apply the Monado map')
++            if manifest.get('simulated_gaze') and not manifest.get('gles_foveation_fixed'):
++                gaze = re.findall(r'Monado eye state result=0 valid=1 centres=([-\d.]+),([-\d.]+)', client)
++                require(len(gaze) >= 20, 'missing valid simulated gaze evidence')
++                xs, ys = zip(*((float(x), float(y)) for x, y in gaze))
++                require(max(xs) - min(xs) > .05 or max(ys) - min(ys) > .05, 'simulated gaze did not move')
++                revisions = re.findall(r'Monado map view=\d revision=(\d+)', client)
++                require(len(set(revisions)) >= 3, 'gaze did not change Monado rate maps')
+     else:
+         require('no queue-idle wait' in client, 'expected native GPU-ordered handoff missing')
+     frames = re.findall(r'quest-render: frame=(\d+) phase=(\d+) time=(\d+) period=(\d+) image0=(\d+) image1=(\d+)', client)
+diff --git a/android/tests/render_gles_guest.c b/android/tests/render_gles_guest.c
+index cf0e816..2647d3c 100644
+--- a/android/tests/render_gles_guest.c
++++ b/android/tests/render_gles_guest.c
+@@ -88,6 +88,7 @@ struct chain {
+ 
+ int quest_fixture(void) {
+     int status = 1;
++    const int size = getenv("QXR_RENDER_LARGE") ? 512 : 64;
+     XrInstance instance = XR_NULL_HANDLE;
+     XrSession session = XR_NULL_HANDLE;
+     XrSpace space = XR_NULL_HANDLE;
+@@ -173,7 +174,7 @@ int quest_fixture(void) {
+             // TRANSFER_SRC lets Monado sample each source image's top-left texel.
+             .usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_SAMPLED_BIT |
+                           XR_SWAPCHAIN_USAGE_TRANSFER_SRC_BIT,
+-            .format = GL_RGBA8, .sampleCount = 1, .width = 64, .height = 64,
++            .format = GL_RGBA8, .sampleCount = 1, .width = size, .height = size,
+             .faceCount = 1, .arraySize = array_size, .mipCount = 1};
+         XR_OK(xrCreateSwapchain(session, &swap, &chains[c].handle));
+         for (unsigned j = 0; j < 8; j++) chains[c].images[j].type = XR_TYPE_SWAPCHAIN_IMAGE_OPENGL_ES_KHR;
+@@ -245,13 +246,13 @@ int quest_fixture(void) {
+                     if (separate) glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
+                     else glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture, 0, (int)slice);
+                     REQUIRE(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+-                    glViewport(0, 0, 64, 64);
++                    glViewport(0, 0, size, size);
+                     glClearColor(color[0], color[1], color[2], color[3]);
+                     glClear(GL_COLOR_BUFFER_BIT);
+                     // Orientation marker: the top 8 rows (highest GL rows) are
+                     // white, so a vertically flipped handoff is visible.
+                     glEnable(GL_SCISSOR_TEST);
+-                    glScissor(0, 56, 64, 8);
++                    glScissor(0, size * 7 / 8, size, size / 8);
+                     glClearColor(1, 1, 1, 1);
+                     glClear(GL_COLOR_BUFFER_BIT);
+                     glDisable(GL_SCISSOR_TEST);
+@@ -266,8 +267,8 @@ int quest_fixture(void) {
+                 projection_views[eye].fov = located[eye].fov;
+                 projection_views[eye].subImage.swapchain = chains[separate ? eye : 0].handle;
+                 projection_views[eye].subImage.imageArrayIndex = separate ? 0 : eye;
+-                projection_views[eye].subImage.imageRect.extent.width = 64;
+-                projection_views[eye].subImage.imageRect.extent.height = 64;
++                projection_views[eye].subImage.imageRect.extent.width = size;
++                projection_views[eye].subImage.imageRect.extent.height = size;
+             }
+             printf("quest-render: frame=%u phase=%u time=%lld period=%lld image0=%u image1=%u\n",
+                 rendered, rendered / 20, (long long)frame.predictedDisplayTime, (long long)frame.predictedDisplayPeriod, indices[0], indices[separate ? 1 : 0]);
+diff --git a/android/Makefile b/android/Makefile
+index 0678159..b6de746 100644
+--- a/android/Makefile
++++ b/android/Makefile
+@@ -35,7 +75,7 @@ $(OUT)/bridge.o: bridge.c bridge.h gles_metal.h space_trace.h $(OUT)/core_names.
+ 	$(CC) $(CFLAGS) -c $< -o $@
+ 
+ # Guest GLES over the host's XR_KHR_metal_enable, on Klepton's ANGLE.
+-$(OUT)/gles_metal.o: gles_metal.m gles_metal.h Makefile
++$(OUT)/gles_metal.o: gles_metal.m gles_metal.h monado_foveation.h Makefile
+ 	@mkdir -p $(OUT)
+ 	$(CC) $(CFLAGS) -c $< -o $@
+ 
+@@ -164,3 +204,25 @@ $(OUT)/srgb-controls-guest.o: tests/srgb_controls_native.c Makefile
+ 
+ $(OUT)/srgb-controls-guest.so: $(OUT)/srgb-controls-guest.o
+ 	$(ELF_LD) -shared --hash-style=both -soname libsrgb_controls_fixture.so $< -o $@
++
++# Moving-map and disable pixel checks, using the combined Mesa source/build.
++.PHONY: zink-foveation-probe
++zink-foveation-probe: $(OUT)/zink-foveation-probe
++$(OUT)/zink-foveation-probe: tests/zink_foveation_probe.m tests/zink_gles_probe.c Makefile
++	@mkdir -p $(OUT)
++	$(CC) -arch arm64 -O1 -Wall -Wextra -Werror -I$(MESA_SRC)/include $< \
++	 -L$(ZINK_OUT)/src/egl -L$(ZINK_OUT)/src/mesa/glapi/es2api -lEGL -lGLESv2 -framework Metal -framework Foundation -o $@
++
++# Two independently loaded modules use one shared map registry in this probe.
++FOVEATION_OUT ?= $(abspath ../build/foveation-v0.1.0)
++.PHONY: zink-shared-foveation-probe
++zink-shared-foveation-probe: $(OUT)/zink-shared-foveation-probe
++$(FOVEATION_OUT)/lib/libthreshold_foveation.1.dylib: ../foveation/dependency.json ../foveation/build.py
++	python3 ../foveation/build.py --prefix $(FOVEATION_OUT)
++$(OUT)/zink-shared-foveation-probe: tests/zink_foveation_probe.m tests/zink_gles_probe.c $(FOVEATION_OUT)/lib/libthreshold_foveation.1.dylib Makefile
++	@mkdir -p $(OUT)
++	$(CC) -arch arm64 -O1 -Wall -Wextra -Werror -DTF_SHARED_TEST \
++	 -I$(FOVEATION_OUT)/include -I$(MESA_SRC)/include $< \
++	 -L$(ZINK_OUT)/src/egl -L$(ZINK_OUT)/src/mesa/glapi/es2api -L$(FOVEATION_OUT)/lib \
++	 -lthreshold_foveation -lEGL -lGLESv2 -framework Metal -framework Foundation \
++	 -Wl,-rpath,$(FOVEATION_OUT)/lib -o $@
+diff --git a/android/run-render.py b/android/run-render.py
+index 6516993..435e4b1 100644
+--- a/android/run-render.py
++++ b/android/run-render.py
+@@ -75,6 +76,8 @@ def main():
+     parser.add_argument('--app-frames', type=int, default=600)
+     parser.add_argument('--app-seconds', type=int, default=40, help='Looper deadline for a native (NativeActivity) pin')
+     parser.add_argument('--scale', type=int, default=20, help='Monado per-eye image scale percentage (default 20)')
++    parser.add_argument('--simulated-gaze', action='store_true',
++                        help='Enable the opt-in synthetic eye input in a patched simulated Monado service')
+     parser.add_argument('--remote-devices', action='store_true',
+                         help="Use Monado's remote test controllers (idle, no scripted input) so apps draw their hands")
+     parser.add_argument('--remote-input', action='store_true', help='Use real Monado remote test controllers with scripted inputs')
+@@ -211,6 +223,9 @@ def main():
+                 'headset': False, 'sha256': {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in required},
+                 'selection': {k: env[k] for k in ['XR_RUNTIME_JSON', 'VK_DRIVER_FILES', 'KL_VULKAN_LIBRARY', 'KL_VK_STRICT',
+                                                   'KL_ANGLE_DIR'] if k in env}}
++    manifest['gles_foveation'] = env.get('QXR_GLES_FOVEATION') == '1'
++    manifest['gles_foveation_fixed'] = env.get('QXR_GLES_FOVEATION_FIXED') == '1'
++    manifest['simulated_gaze'] = args.simulated_gaze
+     manifest['remote_input'] = args.remote_input
+     manifest['stage_reset'] = args.stage_reset
+     manifest['recenter'] = args.recenter
+@@ -239,6 +254,8 @@ def main():
+                '--client-timeout', str(max(90, args.app_seconds + 60)), '--sample-interval', '1',
+                '--scale-percentage', str(args.scale),
+                '--client', sys.executable, str(Path(__file__).resolve()), 'client']
++    if args.simulated_gaze:
++        command += ['--service-env', 'XRT_SIMULATED_EYE_GAZE=1']
+     result = subprocess.run(command, env=env, check=False)
+     if args.recenter:
+         journal = output / 'recenter.json'
+diff --git a/android/monado_foveation.h b/android/monado_foveation.h
+new file mode 100644
+index 0000000..031e30f
+--- /dev/null
++++ b/android/monado_foveation.h
+@@ -0,0 +1,30 @@
++// Copyright 2026 Nick Kennedy. SPDX-License-Identifier: BSL-1.0
++// ABI subset of Monado's experimental XR_MNDX_foveation_metal, version 3.
++#ifndef QXR_MONADO_FOVEATION_H
++#define QXR_MONADO_FOVEATION_H
++#include <openxr/openxr.h>
++#define QXR_TYPE_FOVEATION_METAL_STATE ((XrStructureType)0x7fff5057)
++#define QXR_TYPE_FOVEATION_METAL_PACKED_STATE ((XrStructureType)0x7fff5058)
++#define QXR_TYPE_FOVEATION_METAL_IMAGE_LAYOUT ((XrStructureType)0x7fff5059)
++struct qxr_foveation_metal_state {
++    XrStructureType type;
++    void *next;
++    XrBool32 enabled;
++    void *map;
++    uint32_t physical_width, physical_height, revision;
++};
++struct qxr_foveation_metal_view { uint32_t view_index; XrRect2Di rect; };
++struct qxr_foveation_metal_packed_state {
++    XrStructureType type;
++    void *next;
++    uint32_t view_count;
++    const struct qxr_foveation_metal_view *views;
++    uint32_t horizontal_count, vertical_count;
++    float horizontal[16], vertical[16];
++    uint32_t boundary_count;
++    float x[129], y[129];
++};
++struct qxr_foveation_metal_layout { XrStructureType type; const void *next; XrBool32 vertical_flip; };
++typedef XrResult (XRAPI_PTR *qxr_get_foveation_metal_fn)(XrSwapchain, uint32_t, uint32_t,
++                                                       struct qxr_foveation_metal_state *);
++#endif
+diff --git a/android/tests/zink_foveation_probe.m b/android/tests/zink_foveation_probe.m
+new file mode 100644
+index 0000000..6e6402b
+--- /dev/null
++++ b/android/tests/zink_foveation_probe.m
+@@ -0,0 +1,93 @@
++// Copyright 2026 Nick Kennedy. SPDX-License-Identifier: MIT
++// Exercise real Zink draws into an imported texture with two different maps,
++// then remove the map. Read pixels through Metal at mapped logical positions.
++#define main zink_baseline_main
++#include "zink_gles_probe.c"
++#undef main
++#include <dlfcn.h>
++#include <mach-o/dyld.h>
++#include <math.h>
++#ifdef TF_SHARED_TEST
++#include <threshold_foveation.h>
++#endif
++
++int main(void) {
++    if (zink_baseline_main()) return 1;
++    int (*set_map)(void *, void *) = NULL;
++    for (uint32_t i = 0; i < _dyld_image_count() && !set_map; i++) {
++        const char *name = _dyld_get_image_name(i);
++        if (!strstr(name, "libvulkan_kosmickrisp")) continue;
++        void *lib = dlopen(name, RTLD_NOW | RTLD_NOLOAD);
++        if (lib) { *(void **)&set_map = dlsym(lib, "kk_metal_foveation_set_texture"); dlclose(lib); }
++    }
++    CHECK(set_map);
++#ifdef TF_SHARED_TEST
++    CHECK(tf_abi_version() == TF_ABI_VERSION);
++    // Bind through the shared library; KK must find the same selection.
++    set_map = tf_metal_set_texture_map;
++#endif
++    EGLDisplay d = eglGetCurrentDisplay();
++    EGLContext ctx = eglGetCurrentContext();
++    export_metal_fn export_metal = (void *)eglGetProcAddress("eglExportMetalTextureMESA");
++    GLuint seed; glGenTextures(1, &seed); glBindTexture(GL_TEXTURE_2D, seed);
++    glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, 256, 256);
++    struct mesa_metal_texture m = {0}; CHECK(!export_metal(d, ctx, seed, &m));
++    id<MTLDevice> dev = ((id<MTLTexture>)m.mtl_texture).device;
++    MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
++        width:256 height:256 mipmapped:NO];
++    td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead | MTLTextureUsagePixelFormatView;
++    td.storageMode = MTLStorageModeShared;
++    id<MTLTexture> texture = [dev newTextureWithDescriptor:td];
++    PFNEGLCREATEIMAGEKHRPROC create = (void *)eglGetProcAddress("eglCreateImageKHR");
++    void (*target)(GLenum, void *) = (void *)eglGetProcAddress("glEGLImageTargetTexture2DOES");
++    const EGLint attrs[] = {EGL_NONE};
++    EGLImageKHR image = create(d, EGL_NO_CONTEXT, EGL_METAL_TEXTURE_ANGLE, texture, attrs);
++    CHECK(image);
++    GLuint t, fb, vao; glGenTextures(1, &t); glBindTexture(GL_TEXTURE_2D, t); target(GL_TEXTURE_2D, image);
++    glGenFramebuffers(1, &fb); glBindFramebuffer(GL_FRAMEBUFFER, fb);
++    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t, 0);
++    CHECK(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
++    const char *vs = "#version 300 es\nvoid main(){vec2 p=vec2(float((gl_VertexID&1)<<2)-1.,float((gl_VertexID&2)<<1)-1.);gl_Position=vec4(p,0.,1.);}";
++    const char *fs = "#version 300 es\nprecision highp float;out vec4 o;void main(){o=vec4(gl_FragCoord.xy/256.,0.,1.);}";
++    GLuint v = glCreateShader(GL_VERTEX_SHADER), f = glCreateShader(GL_FRAGMENT_SHADER);
++    glShaderSource(v, 1, &vs, NULL); glCompileShader(v); glShaderSource(f, 1, &fs, NULL); glCompileShader(f);
++    GLuint prog = glCreateProgram(); glAttachShader(prog, v); glAttachShader(prog, f); glLinkProgram(prog);
++    GLint linked; glGetProgramiv(prog, GL_LINK_STATUS, &linked); CHECK(linked);
++    glGenVertexArrays(1, &vao); glBindVertexArray(vao); glUseProgram(prog); glViewport(0, 0, 256, 256);
++    for (int phase = 0; phase < 3; phase++) {
++        id<MTLRasterizationRateMap> map = nil;
++        if (phase < 2) {
++            MTLRasterizationRateLayerDescriptor *layer = [[MTLRasterizationRateLayerDescriptor alloc]
++                initWithSampleCount:MTLSizeMake(4, 4, 1)];
++            for (int i = 0; i < 4; i++) {
++                layer.horizontal[i] = @(i == (phase ? 2 : 1) ? 1.f : .3f);
++                layer.vertical[i] = @(i == (phase ? 1 : 2) ? 1.f : .4f);
++            }
++            MTLRasterizationRateMapDescriptor *md = [MTLRasterizationRateMapDescriptor
++                rasterizationRateMapDescriptorWithScreenSize:MTLSizeMake(256, 256, 1) layer:layer];
++            map = [dev newRasterizationRateMapWithDescriptor:md]; [layer release]; CHECK(map);
++        }
++        CHECK(!set_map(texture, map));
++        glClearColor(0, 0, 1, 1); glClear(GL_COLOR_BUFFER_BIT); glDrawArrays(GL_TRIANGLES, 0, 3); glFinish();
++        CHECK(glGetError() == GL_NO_ERROR);
++        for (int y = 48; y < 256; y += 80) for (int x = 48; x < 256; x += 80) {
++            MTLCoordinate2D logical = {x + .5f, y + .5f};
++            MTLCoordinate2D physical = map ? [map mapScreenToPhysicalCoordinates:logical forLayer:0] : logical;
++            uint8_t pixel[4];
++            [texture getBytes:pixel bytesPerRow:4 fromRegion:MTLRegionMake2D((int)physical.x, (int)physical.y, 1, 1) mipmapLevel:0];
++            // Compare against the coordinates returned by the unfoveated Zink path.
++            int expected_y = y;
++            if (abs((int)pixel[0] - x) > 5 || abs((int)pixel[1] - expected_y) > 5 || pixel[2] > 2) {
++                printf("FAIL phase=%d logical=%d,%d physical=%.2f,%.2f actual=%u,%u,%u expected=%d,%d,0\n",
++                    phase, x, y, physical.x, physical.y, pixel[0], pixel[1], pixel[2], x, expected_y);
++                return 1;
++            }
++        }
++        MTLSize size = map ? [map physicalSizeForLayer:0] : MTLSizeMake(256, 256, 1);
++        printf("PASS map phase=%d physical=%lux%lu, 9 gradient samples\n", phase, size.width, size.height);
++        [map release];
++    }
++    CHECK(!set_map(texture, NULL));
++    printf("PASS: moving rate maps and disable preserve logical GLES fragment coordinates\n");
++    return 0;
++}
