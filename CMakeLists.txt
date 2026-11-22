@@ -1,6 +1,6 @@
 # Copyright 2026 Nick Kennedy. SPDX-License-Identifier: MIT
 cmake_minimum_required(VERSION 3.21)
-project(threshold_foveation VERSION 0.2.1 LANGUAGES C)
+project(threshold_foveation VERSION 0.3.0 LANGUAGES C)
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
 include(CTest)

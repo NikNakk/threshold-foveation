@@ -11,7 +11,7 @@ extern "C" {
 #define TF_ABI_VERSION 1u
 // Feature level. 1: source precedence and Metal map helpers. 2: portable
 // geometry, angular profiles, rate-map descriptions and their Metal adapters.
-#define TF_API_LEVEL 2u
+#define TF_API_LEVEL 3u
 
 enum tf_source { TF_SOURCE_NONE, TF_SOURCE_EXPLICIT_FDM, TF_SOURCE_RUNTIME, TF_SOURCE_IMPLICIT };
 // Presence, not whether the map happens to reduce rate, determines precedence.
@@ -155,6 +155,48 @@ void *tf_metal_new_rate_map(void *device, const struct tf_rate_map_desc *desc);
 // caller memory holding at least tf_coordinate_table_layout().float_count
 // floats. Values equal tf_metal_copy_coordinate_buffer's. Nothing is cached.
 int tf_metal_decode_coordinates(void *map, uint32_t layer, float *out_table, size_t float_capacity);
+
+/*
+ * API level 3: per-view profiles published on images.
+ *
+ * A runtime that publishes a map on an image (tf_metal_set_texture_map) may
+ * also publish the profile it was built from, per view. A driver that foveates
+ * the application's own targets (another size, one eye, half size) builds its
+ * maps from these rates instead of reinterpreting the image's native map,
+ * whose rates cannot be read back and which does not say where each view lies.
+ *
+ * Rates are per-axis linear rates in (0, 1], sampled at the centres of
+ * sample_count equal steps across the view: horizontal left to right, vertical
+ * top to bottom in texture space. revision increases with every publication
+ * by one publisher (a monotonic timestamp will do), so a driver can take the
+ * newest profile among the images it renders for, and treat a new revision as
+ * the start of a frame. Like map bindings, profiles are stored on the root
+ * texture, shared by its views and by every copy of the library in the process.
+ */
+#define TF_IMAGE_PROFILE_SAMPLES 64u
+struct tf_image_profile_view {
+    int32_t x, y;
+    uint32_t width, height;
+    float horizontal[TF_IMAGE_PROFILE_SAMPLES];
+    float vertical[TF_IMAGE_PROFILE_SAMPLES];
+};
+struct tf_image_profile {
+    uint32_t struct_size; // sizeof(struct tf_image_profile) of the caller
+    uint32_t sample_count; // 1..TF_IMAGE_PROFILE_SAMPLES, per axis and view
+    uint32_t view_count; // 1 or 2
+    uint32_t flags; // reserved, zero
+    uint64_t revision;
+    struct tf_image_profile_view views[2];
+};
+// Zero if the profile is well formed for an image of that size: views inside it,
+// rates finite in (0, 1], flags zero.
+int tf_image_profile_valid(const struct tf_image_profile *profile, uint32_t image_width, uint32_t image_height);
+// Stores a copy of profile on the root texture, replacing any previous one; NULL
+// clears it. A failed call leaves the previous profile intact.
+int tf_metal_set_texture_profile(void *texture, const struct tf_image_profile *profile);
+// Copies the texture's profile into out (out->struct_size set by the caller):
+// 0 when found, 1 when the texture has none (out unchanged), -1 on bad arguments.
+int tf_metal_copy_texture_profile(void *texture, struct tf_image_profile *out);
 #ifdef __cplusplus
 }
 #endif

@@ -74,6 +74,48 @@ void *tf_metal_copy_texture_map(void *object) {
 
 void tf_metal_release(void *object) { [(id)object release]; }
 
+// Stored as a byte copy of the level-3 struct, under a key shared by every copy of the
+// library; a later level may store more and copy back what the caller's size holds.
+static const void *texture_profile_key(void) {
+    static SEL key;
+    if (!key) key = sel_registerName("org.threshold-foveation.texture-profile.abi1");
+    return key;
+}
+
+int tf_metal_set_texture_profile(void *object, const struct tf_image_profile *profile) {
+    if (!object) return -1;
+    id<MTLTexture> texture = root_texture((id<MTLTexture>)object);
+    NSData *data = nil;
+    if (profile) {
+        if (tf_image_profile_valid(profile, (uint32_t)texture.width, (uint32_t)texture.height)) return -1;
+        struct tf_image_profile copy = *profile;
+        copy.struct_size = sizeof(copy);
+        data = [NSData dataWithBytes:&copy length:sizeof(copy)];
+    }
+    @synchronized((id)texture) {
+        objc_setAssociatedObject(texture, texture_profile_key(), data, OBJC_ASSOCIATION_RETAIN);
+    }
+    return 0;
+}
+
+int tf_metal_copy_texture_profile(void *object, struct tf_image_profile *out) {
+    if (!object || !out || out->struct_size < sizeof(*out)) return -1;
+    id<MTLTexture> texture = root_texture((id<MTLTexture>)object);
+    NSData *data;
+    // Retained rather than autoreleased: callers may be driver threads with no pool.
+    @synchronized((id)texture) {
+        data = [objc_getAssociatedObject(texture, texture_profile_key()) retain];
+    }
+    int found = data && data.length >= sizeof(*out);
+    if (found) {
+        uint32_t size = out->struct_size;
+        memcpy(out, data.bytes, sizeof(*out));
+        out->struct_size = size;
+    }
+    [data release];
+    return found ? 0 : 1;
+}
+
 // Fills one layer's coordinate table. The caller checked the map and layer.
 static void decode_table(id<MTLRasterizationRateMap> map, uint32_t layer, const struct tf_metal_map_info *info,
                          const struct tf_coordinate_table_layout *layout, float *values) {

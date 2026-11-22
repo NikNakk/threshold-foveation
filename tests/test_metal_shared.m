@@ -67,9 +67,41 @@ int main(int argc, char **argv) {
         assert(found == (__bridge void *)map);
         tf_metal_release(found);
 
+        // Level 3: a per-view profile published by one copy is found by the other.
+        typedef int (*copy_profile_fn)(void *, struct tf_image_profile *);
+        copy_profile_fn other_copy_profile = (copy_profile_fn)dlsym(other, "tf_metal_copy_texture_profile");
+        assert(other_copy_profile);
+        struct tf_image_profile profile = {sizeof(profile), 4, 2, 0, 42};
+        for (unsigned v = 0; v < 2; v++) {
+            profile.views[v] = (struct tf_image_profile_view){(int32_t)(v * 128), 0, 128, 256};
+            for (unsigned i = 0; i < 4; i++) {
+                profile.views[v].horizontal[i] = i == 1 + v ? 1.f : .25f;
+                profile.views[v].vertical[i] = i == 2 ? 1.f : .5f;
+            }
+        }
+        struct tf_image_profile got = {sizeof(got)};
+        assert(other_copy_profile((__bridge void *)view, &got) == 1); // none yet
+        assert(!tf_metal_set_texture_profile((__bridge void *)texture, &profile));
+        assert(other_copy_profile((__bridge void *)view, &got) == 0);
+        assert(got.revision == 42 && got.view_count == 2 && got.sample_count == 4 &&
+               got.views[1].x == 128 && got.views[1].horizontal[2] == 1.f && got.views[0].vertical[3] == .5f);
+        // Malformed profiles are refused and leave the stored one alone.
+        struct tf_image_profile bad = profile;
+        bad.views[1].x = 200; // outside the 256-wide image
+        assert(tf_metal_set_texture_profile((__bridge void *)texture, &bad) == -1);
+        bad = profile;
+        bad.views[0].horizontal[0] = 0.f;
+        assert(tf_metal_set_texture_profile((__bridge void *)texture, &bad) == -1);
+        got.revision = 0;
+        assert(other_copy_profile((__bridge void *)texture, &got) == 0 && got.revision == 42);
+        assert(!tf_metal_set_texture_profile((__bridge void *)view, NULL));
+        assert(tf_metal_copy_texture_profile((__bridge void *)texture, &got) == 1);
+        struct tf_image_profile small = {sizeof(small) - 4};
+        assert(tf_metal_copy_texture_profile((__bridge void *)texture, &small) == -1);
+
         [view release]; [texture release]; [map release]; [device release];
         unlink(path); rmdir(dir);
-        puts("PASS texture bindings shared by two library copies");
+        puts("PASS texture maps and profiles shared by two library copies");
     }
     return 0;
 }

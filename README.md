@@ -67,6 +67,17 @@ such as Monado's accepted angle ranges and gaze step, stay with the caller.
   native map into caller memory, equal to `tf_metal_copy_coordinate_buffer`'s
   values but uncached and without an `MTLBuffer`.
 
+**Level 3: per-view image profiles** (additive; ABI 1 unchanged)
+
+- `tf_image_profile`: per view, its rectangle in an image and per-axis rates at
+  up to 64 sample centres, with a publisher revision.
+- `tf_image_profile_valid` (portable), `tf_metal_set_texture_profile` and
+  `tf_metal_copy_texture_profile`: a runtime publishes the profile beside the map
+  it binds on an image; a driver that foveates the application's own targets
+  (one eye, half size, both eyes side by side) builds its maps from the rates,
+  and treats a newer revision as a new frame. A native map's rates cannot be read
+  back, and it does not say where each view lies.
+
 Metal may quantize or otherwise alter requested rates. A `tf_rate_map_desc` is a
 request, not a description of the mapping actually used: rendering coordinates
 must always come from the native map.
