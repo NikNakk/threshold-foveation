@@ -7,3 +7,11 @@ Additional implementation: (c) 2026 Nick Kennedy.
 The standalone C ABI header and source-selection implementation are MIT.
 The original experimental DXMT checkout is unchanged. A shared-helper adapter
 is maintained in a separate checkout of the permitted DXMT development fork.
+
+The angular profile mathematics (profile_angular.c) is extracted from Monado's
+LGPL-2.1-or-later u_foveation_angular.c, itself ported from the macOS-wine-xr
+graphics_native.m gaze policy. (c) 2026 Nick Kennedy. It does not depend on the
+Metal implementation. The rate-map description and coordinate-table layout code
+(rate_map.c) is MIT. The profile tests and their captured reference data
+(tests/test_profiles.c, tests/test_metal_profiles.m, tests/bench_*.c and
+tests/reference/) are LGPL-2.1-or-later.
