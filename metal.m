@@ -63,41 +63,50 @@ void *tf_metal_copy_texture_map(void *object) {
 
 void tf_metal_release(void *object) { [(id)object release]; }
 
+// Fills one layer's coordinate table. The caller checked the map and layer.
+static void decode_table(id<MTLRasterizationRateMap> map, uint32_t layer, const struct tf_metal_map_info *info,
+                         const struct tf_coordinate_table_layout *layout, float *values) {
+    const uint32_t pw = info->physical_width, ph = info->physical_height;
+    const uint32_t lw = info->logical_width, lh = info->logical_height;
+    values[0] = pw; values[1] = ph; values[2] = lw; values[3] = lh;
+    float *inverse_x = values + layout->inverse_x, *inverse_y = values + layout->inverse_y;
+    float *forward_x = values + layout->forward_x, *forward_y = values + layout->forward_y;
+    float *texel_x = values + layout->load_x, *texel_y = values + layout->load_y;
+    for (uint32_t x = 0; x < pw; x++)
+        inverse_x[x] = [map mapPhysicalToScreenCoordinates:MTLCoordinate2DMake(x + .5f, .5f) forLayer:layer].x;
+    for (uint32_t y = 0; y < ph; y++)
+        inverse_y[y] = [map mapPhysicalToScreenCoordinates:MTLCoordinate2DMake(.5f, y + .5f) forLayer:layer].y;
+    for (uint32_t x = 0; x <= lw; x++)
+        forward_x[x] = [map mapScreenToPhysicalCoordinates:MTLCoordinate2DMake(x, .5f) forLayer:layer].x;
+    for (uint32_t y = 0; y <= lh; y++)
+        forward_y[y] = [map mapScreenToPhysicalCoordinates:MTLCoordinate2DMake(.5f, y) forLayer:layer].y;
+    for (uint32_t x = 0; x < lw; x++) {
+        float p = [map mapScreenToPhysicalCoordinates:MTLCoordinate2DMake(x + .5f, .5f) forLayer:layer].x;
+        texel_x[x] = fminf(fmaxf(floorf(p), 0), pw - 1);
+    }
+    for (uint32_t y = 0; y < lh; y++) {
+        float p = [map mapScreenToPhysicalCoordinates:MTLCoordinate2DMake(.5f, y + .5f) forLayer:layer].y;
+        texel_y[y] = fminf(fmaxf(floorf(p), 0), ph - 1);
+    }
+}
+
 void *tf_metal_copy_coordinate_buffer(void *object, uint32_t layer) { @autoreleasepool {
     struct tf_metal_map_info info;
-    if (tf_metal_get_map_info(object, layer, &info)) return NULL;
+    struct tf_coordinate_table_layout layout;
+    if (tf_metal_get_map_info(object, layer, &info) ||
+        tf_coordinate_table_layout(info.logical_width, info.logical_height, info.physical_width,
+                                   info.physical_height, &layout))
+        return NULL;
     id<MTLRasterizationRateMap> map = (id<MTLRasterizationRateMap>)object;
     @synchronized((id)map) {
         NSMutableDictionary *cache = objc_getAssociatedObject(map, &coordinate_buffers_key);
         NSNumber *key = @(layer);
         id<MTLBuffer> buffer = cache[key];
         if (buffer) return [buffer retain];
-        const uint32_t pw = info.physical_width, ph = info.physical_height;
-        const uint32_t lw = info.logical_width, lh = info.logical_height;
-        size_t count = 4 + pw + ph + 2 * (lw + lh) + 2;
-        buffer = [map.device newBufferWithLength:count * sizeof(float) options:MTLResourceStorageModeShared];
+        buffer = [map.device newBufferWithLength:layout.float_count * sizeof(float)
+                                         options:MTLResourceStorageModeShared];
         if (!buffer) return NULL;
-        float *values = buffer.contents;
-        values[0] = pw; values[1] = ph; values[2] = lw; values[3] = lh;
-        float *inverse_x = values + 4, *inverse_y = inverse_x + pw;
-        float *forward_x = inverse_y + ph, *forward_y = forward_x + lw + 1;
-        float *texel_x = forward_y + lh + 1, *texel_y = texel_x + lw;
-        for (uint32_t x = 0; x < pw; x++)
-            inverse_x[x] = [map mapPhysicalToScreenCoordinates:MTLCoordinate2DMake(x + .5f, .5f) forLayer:layer].x;
-        for (uint32_t y = 0; y < ph; y++)
-            inverse_y[y] = [map mapPhysicalToScreenCoordinates:MTLCoordinate2DMake(.5f, y + .5f) forLayer:layer].y;
-        for (uint32_t x = 0; x <= lw; x++)
-            forward_x[x] = [map mapScreenToPhysicalCoordinates:MTLCoordinate2DMake(x, .5f) forLayer:layer].x;
-        for (uint32_t y = 0; y <= lh; y++)
-            forward_y[y] = [map mapScreenToPhysicalCoordinates:MTLCoordinate2DMake(.5f, y) forLayer:layer].y;
-        for (uint32_t x = 0; x < lw; x++) {
-            float p = [map mapScreenToPhysicalCoordinates:MTLCoordinate2DMake(x + .5f, .5f) forLayer:layer].x;
-            texel_x[x] = fminf(fmaxf(floorf(p), 0), pw - 1);
-        }
-        for (uint32_t y = 0; y < lh; y++) {
-            float p = [map mapScreenToPhysicalCoordinates:MTLCoordinate2DMake(.5f, y + .5f) forLayer:layer].y;
-            texel_y[y] = fminf(fmaxf(floorf(p), 0), ph - 1);
-        }
+        decode_table(map, layer, &info, &layout, buffer.contents);
         if (!cache) {
             cache = [NSMutableDictionary new];
             objc_setAssociatedObject(map, &coordinate_buffers_key, cache, OBJC_ASSOCIATION_RETAIN);
@@ -106,4 +115,41 @@ void *tf_metal_copy_coordinate_buffer(void *object, uint32_t layer) { @autorelea
         cache[key] = buffer;
         return buffer;
     }
+} }
+
+int tf_metal_decode_coordinates(void *object, uint32_t layer, float *out, size_t capacity) {
+    struct tf_metal_map_info info;
+    struct tf_coordinate_table_layout layout;
+    if (!out || tf_metal_get_map_info(object, layer, &info) ||
+        tf_coordinate_table_layout(info.logical_width, info.logical_height, info.physical_width,
+                                   info.physical_height, &layout) ||
+        capacity < layout.float_count)
+        return -1;
+    @autoreleasepool {
+        decode_table((id<MTLRasterizationRateMap>)object, layer, &info, &layout, out);
+    }
+    return 0;
+}
+
+void *tf_metal_new_rate_map(void *object, const struct tf_rate_map_desc *desc) { @autoreleasepool {
+    id<MTLDevice> device = (id<MTLDevice>)object;
+    if (!device || !tf_rate_map_desc_valid(desc) ||
+        ![device respondsToSelector:@selector(supportsRasterizationRateMapWithLayerCount:)] ||
+        ![device supportsRasterizationRateMapWithLayerCount:desc->layer_count])
+        return NULL;
+    MTLRasterizationRateMapDescriptor *map_desc = [[MTLRasterizationRateMapDescriptor alloc] init];
+    map_desc.screenSize = MTLSizeMake(desc->logical_width, desc->logical_height, 1);
+    for (uint32_t i = 0; i < desc->layer_count; ++i) {
+        const struct tf_rate_map_layer *l = &desc->layers[i];
+        MTLRasterizationRateLayerDescriptor *layer = [[MTLRasterizationRateLayerDescriptor alloc]
+            initWithSampleCount:MTLSizeMake(l->horizontal_count, l->vertical_count, 1)
+                     horizontal:l->horizontal
+                       vertical:l->vertical];
+        if (!layer) { [map_desc release]; return NULL; }
+        [map_desc setLayer:layer atIndex:i];
+        [layer release];
+    }
+    id<MTLRasterizationRateMap> map = [device newRasterizationRateMapWithDescriptor:map_desc];
+    [map_desc release];
+    return map;
 } }

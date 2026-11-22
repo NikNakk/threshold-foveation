@@ -147,6 +147,14 @@ void tf_metal_release(void *object);
 // coordinate table (see tf_coordinate_table_layout). GPU shader bindings
 // remain driver-owned.
 void *tf_metal_copy_coordinate_buffer(void *map, uint32_t layer);
+// API level 2. Returns a +1 retained MTLRasterizationRateMap for desc, or NULL
+// if desc is invalid or the device cannot create it. Release it with
+// tf_metal_release. Each call creates a new map; caching is the caller's.
+void *tf_metal_new_rate_map(void *device, const struct tf_rate_map_desc *desc);
+// API level 2. Decodes one layer's coordinate table from the native map into
+// caller memory holding at least tf_coordinate_table_layout().float_count
+// floats. Values equal tf_metal_copy_coordinate_buffer's. Nothing is cached.
+int tf_metal_decode_coordinates(void *map, uint32_t layer, float *out_table, size_t float_capacity);
 #ifdef __cplusplus
 }
 #endif
