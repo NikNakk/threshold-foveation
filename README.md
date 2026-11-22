@@ -33,7 +33,9 @@ accept 0.1 should resolve level-2 symbols dynamically.
 
 - Source precedence: explicit FDM, runtime-supplied map, optional implicit policy.
 - Metal map dimensions/layer validation.
-- Retained map bindings on root Metal textures, shared by their texture views.
+- Retained map bindings on root Metal textures, shared by their texture views and,
+  from 0.2.1, by every copy of the library loaded into the process (a runtime
+  client and a driver often bring their own), so one can bind and another find.
 - Independently retained map snapshots that survive a later frame's selection.
 - Cached inverse/forward/integer-load float tables in the DXMT layout.
 

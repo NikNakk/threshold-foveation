@@ -9,7 +9,18 @@
 #include <math.h>
 #include <string.h>
 
-static char texture_map_key, coordinate_buffers_key;
+static char coordinate_buffers_key;
+
+// Texture bindings are process-wide, not per copy of this library: Monado's client,
+// a Vulkan driver and DXMT may each load their own copy into one process, and a map
+// bound by one must be found by the others. The key is an interned selector, which
+// every copy resolves to the same pointer; the value is the native map itself.
+// The name carries the ABI so an incompatible future binding never collides.
+static const void *texture_map_key(void) {
+    static SEL key;
+    if (!key) key = sel_registerName("org.threshold-foveation.texture-map.abi1");
+    return key;
+}
 
 int tf_metal_get_map_info(void *object, uint32_t layer, struct tf_metal_map_info *out) {
     if (!out) return -1;
@@ -48,7 +59,7 @@ int tf_metal_set_texture_map(void *object, void *map) {
             info.layer_count != texture.arrayLength) return -1;
     }
     @synchronized((id)texture) {
-        objc_setAssociatedObject(texture, &texture_map_key, (id)map, OBJC_ASSOCIATION_RETAIN);
+        objc_setAssociatedObject(texture, texture_map_key(), (id)map, OBJC_ASSOCIATION_RETAIN);
     }
     return 0;
 }
@@ -57,7 +68,7 @@ void *tf_metal_copy_texture_map(void *object) {
     if (!object) return NULL;
     id<MTLTexture> texture = root_texture((id<MTLTexture>)object);
     @synchronized((id)texture) {
-        return [objc_getAssociatedObject(texture, &texture_map_key) retain];
+        return [objc_getAssociatedObject(texture, texture_map_key()) retain];
     }
 }
 
