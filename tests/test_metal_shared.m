@@ -99,9 +99,26 @@ int main(int argc, char **argv) {
         struct tf_image_profile small = {sizeof(small) - 4};
         assert(tf_metal_copy_texture_profile((__bridge void *)texture, &small) == -1);
 
+        // Level 4: the process's profile, set by one copy, found by the other.
+        copy_profile_fn other_copy_process = (copy_profile_fn)dlsym(other, "tf_copy_process_profile");
+        typedef int (*process_copy_fn)(struct tf_image_profile *);
+        process_copy_fn other_process = (process_copy_fn)other_copy_process;
+        assert(other_process);
+        struct tf_image_profile process = {sizeof(process)};
+        assert(other_process(&process) == 1);
+        profile.revision = 77;
+        assert(!tf_set_process_profile(&profile));
+        assert(other_process(&process) == 0 && process.revision == 77 && process.views[1].width == 128);
+        struct tf_image_profile broken = profile;
+        broken.views[0].vertical[0] = 2.f;
+        assert(tf_set_process_profile(&broken) == -1);
+        assert(other_process(&process) == 0 && process.revision == 77);
+        assert(!tf_set_process_profile(NULL));
+        assert(other_process(&process) == 1);
+
         [view release]; [texture release]; [map release]; [device release];
         unlink(path); rmdir(dir);
-        puts("PASS texture maps and profiles shared by two library copies");
+        puts("PASS texture maps, texture profiles and the process profile shared by two library copies");
     }
     return 0;
 }

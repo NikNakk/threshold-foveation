@@ -11,7 +11,7 @@ extern "C" {
 #define TF_ABI_VERSION 1u
 // Feature level. 1: source precedence and Metal map helpers. 2: portable
 // geometry, angular profiles, rate-map descriptions and their Metal adapters.
-#define TF_API_LEVEL 3u
+#define TF_API_LEVEL 4u
 
 enum tf_source { TF_SOURCE_NONE, TF_SOURCE_EXPLICIT_FDM, TF_SOURCE_RUNTIME, TF_SOURCE_IMPLICIT };
 // Presence, not whether the map happens to reduce rate, determines precedence.
@@ -197,6 +197,23 @@ int tf_metal_set_texture_profile(void *texture, const struct tf_image_profile *p
 // Copies the texture's profile into out (out->struct_size set by the caller):
 // 0 when found, 1 when the texture has none (out unchanged), -1 on bad arguments.
 int tf_metal_copy_texture_profile(void *texture, struct tf_image_profile *out);
+
+/*
+ * API level 4: the process's current profile.
+ *
+ * Some renderers never touch the runtime's images: a layer may copy the frame there
+ * through another graphics API (an OpenVR layer copying OpenGL output through D3D11, for
+ * example). A runtime therefore also publishes its latest per-view profile for the whole
+ * process, and a driver with no runtime image carrying one uses that. View rectangles
+ * keep their meaning in the runtime's image, though a driver needs only their sizes and
+ * the rates. Like texture profiles, it is shared by every copy of the library.
+ */
+// Stores a copy as the process's current profile; NULL clears it. Views must be well
+// formed (tf_image_profile_valid within their own bounds).
+int tf_set_process_profile(const struct tf_image_profile *profile);
+// 0 when there is one (copied into out, out->struct_size set by the caller), 1 when none,
+// -1 on bad arguments.
+int tf_copy_process_profile(struct tf_image_profile *out);
 #ifdef __cplusplus
 }
 #endif

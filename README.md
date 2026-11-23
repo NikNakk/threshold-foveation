@@ -78,6 +78,13 @@ such as Monado's accepted angle ranges and gaze step, stay with the caller.
   and treats a newer revision as a new frame. A native map's rates cannot be read
   back, and it does not say where each view lies.
 
+**Level 4: the process's current profile** (additive; ABI 1 unchanged)
+
+- `tf_set_process_profile` and `tf_copy_process_profile`: the runtime's latest per-view
+  profile for the whole process, for a driver whose output reaches the runtime's images
+  only through another API (an OpenVR layer copying OpenGL frames through D3D11), so no
+  runtime image of its own carries a profile.
+
 Metal may quantize or otherwise alter requested rates. A `tf_rate_map_desc` is a
 request, not a description of the mapping actually used: rendering coordinates
 must always come from the native map.

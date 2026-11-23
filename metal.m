@@ -98,6 +98,53 @@ int tf_metal_set_texture_profile(void *object, const struct tf_image_profile *pr
     return 0;
 }
 
+// The process's profile hangs off the NSProcessInfo singleton, which every copy of the
+// library shares, under a key named for the ABI.
+static const void *process_profile_key(void) {
+    static SEL key;
+    if (!key) key = sel_registerName("org.threshold-foveation.process-profile.abi1");
+    return key;
+}
+
+int tf_set_process_profile(const struct tf_image_profile *profile) {
+    NSData *data = nil;
+    if (profile) {
+        uint32_t width = 0, height = 0;
+        for (uint32_t v = 0; v < profile->view_count && v < 2; v++) {
+            if (profile->views[v].x >= 0 && profile->views[v].y >= 0) {
+                width = MAX(width, (uint32_t)profile->views[v].x + profile->views[v].width);
+                height = MAX(height, (uint32_t)profile->views[v].y + profile->views[v].height);
+            }
+        }
+        if (tf_image_profile_valid(profile, width, height)) return -1;
+        struct tf_image_profile copy = *profile;
+        copy.struct_size = sizeof(copy);
+        data = [NSData dataWithBytes:&copy length:sizeof(copy)];
+    }
+    NSProcessInfo *process = [NSProcessInfo processInfo];
+    @synchronized(process) {
+        objc_setAssociatedObject(process, process_profile_key(), data, OBJC_ASSOCIATION_RETAIN);
+    }
+    return 0;
+}
+
+int tf_copy_process_profile(struct tf_image_profile *out) {
+    if (!out || out->struct_size < sizeof(*out)) return -1;
+    NSProcessInfo *process = [NSProcessInfo processInfo];
+    NSData *data;
+    @synchronized(process) {
+        data = [objc_getAssociatedObject(process, process_profile_key()) retain];
+    }
+    int found = data && data.length >= sizeof(*out);
+    if (found) {
+        uint32_t size = out->struct_size;
+        memcpy(out, data.bytes, sizeof(*out));
+        out->struct_size = size;
+    }
+    [data release];
+    return found ? 0 : 1;
+}
+
 int tf_metal_copy_texture_profile(void *object, struct tf_image_profile *out) {
     if (!object || !out || out->struct_size < sizeof(*out)) return -1;
     id<MTLTexture> texture = root_texture((id<MTLTexture>)object);
