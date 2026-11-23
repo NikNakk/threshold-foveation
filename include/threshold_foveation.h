@@ -207,6 +207,12 @@ int tf_metal_copy_texture_profile(void *texture, struct tf_image_profile *out);
  * process, and a driver with no runtime image carrying one uses that. View rectangles
  * keep their meaning in the runtime's image, though a driver needs only their sizes and
  * the rates. Like texture profiles, it is shared by every copy of the library.
+ *
+ * The process's profile should describe every view the runtime composites (both eyes for
+ * stereo), even when each eye has its own swapchain and so each image's profile only one.
+ * Revisions order publications but do not identify content: a new revision may carry the
+ * same rates, and may arrive in the middle of an application's frame. Drivers compare
+ * rates before rebuilding maps and switch maps only at their own frame boundaries.
  */
 // Stores a copy as the process's current profile; NULL clears it. Views must be well
 // formed (tf_image_profile_valid within their own bounds).

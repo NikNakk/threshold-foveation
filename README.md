@@ -34,7 +34,7 @@ accept 0.1 should resolve level-2 symbols dynamically.
 - Source precedence: explicit FDM, runtime-supplied map, optional implicit policy.
 - Metal map dimensions/layer validation.
 - Retained map bindings on root Metal textures, shared by their texture views and,
-  from 0.2.1, by every copy of the library loaded into the process (a runtime
+  from 0.3.0, by every copy of the library loaded into the process (a runtime
   client and a driver often bring their own), so one can bind and another find.
 - Independently retained map snapshots that survive a later frame's selection.
 - Cached inverse/forward/integer-load float tables in the DXMT layout.
@@ -83,7 +83,13 @@ such as Monado's accepted angle ranges and gaze step, stay with the caller.
 - `tf_set_process_profile` and `tf_copy_process_profile`: the runtime's latest per-view
   profile for the whole process, for a driver whose output reaches the runtime's images
   only through another API (an OpenVR layer copying OpenGL frames through D3D11), so no
-  runtime image of its own carries a profile.
+  runtime image of its own carries a profile. It should describe every view the runtime
+  composites, both eyes for stereo, even when each eye has its own swapchain: an image's
+  profile describes only the views in that image.
+- Revisions order publications; they do not identify content. A runtime may publish a
+  new revision with unchanged rates at every acquire, in the middle of an application's
+  frame, so a driver compares rates before rebuilding maps, and switches maps only at a
+  frame boundary of its own.
 
 Metal may quantize or otherwise alter requested rates. A `tf_rate_map_desc` is a
 request, not a description of the mapping actually used: rendering coordinates
