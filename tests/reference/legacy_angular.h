@@ -1,5 +1,5 @@
 // Copyright 2026 Nick Kennedy
-// SPDX-License-Identifier: LGPL-2.1-or-later
+// SPDX-License-Identifier: MIT
 // Frozen copy of the pre-extraction generator: Monado full-stack f2b8c8733
 // u_foveation_angular.c rate(), axis_rate() and the build_recipe() loops,
 // with the gaze/fallback policy resolved by the caller. Test-only; keep it

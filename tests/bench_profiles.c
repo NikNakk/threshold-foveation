@@ -1,5 +1,5 @@
 // Copyright 2026 Nick Kennedy
-// SPDX-License-Identifier: LGPL-2.1-or-later
+// SPDX-License-Identifier: MIT
 // Profile-generation benchmark: the shared generator against the frozen
 // pre-extraction loop, same compiler and flags. Not a test; prints timings.
 #include "threshold_foveation.h"

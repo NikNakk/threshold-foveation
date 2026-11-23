@@ -1,5 +1,5 @@
 // Copyright 2026 Nick Kennedy
-// SPDX-License-Identifier: LGPL-2.1-or-later
+// SPDX-License-Identifier: MIT
 // The frozen original in its own translation unit, as Monado compiled it.
 #include "reference/legacy_angular.h"
 void bench_legacy_build(int shape, float outer, float sigma, float core, float edge, float yaw, float pitch,

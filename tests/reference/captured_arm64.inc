@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: LGPL-2.1-or-later
+// Copyright 2026 Nick Kennedy
+// SPDX-License-Identifier: MIT
 // Outputs of the pre-extraction generators, captured on macOS arm64 (Apple clang, -O2):
 // Monado full-stack f2b8c8733 u_foveation_angular.c, DXMT 3f03b52
 // winemetal_fixed_psvr2_profile.h, and the macos-wine-xr 6f83c58 KosmicKrisp push loop.

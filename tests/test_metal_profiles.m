@@ -1,5 +1,5 @@
 // Copyright 2026 Nick Kennedy
-// SPDX-License-Identifier: LGPL-2.1-or-later
+// SPDX-License-Identifier: MIT
 // Metal equivalence: maps built from shared descriptions decode exactly like
 // the maps the existing consumers build themselves.
 #include "threshold_foveation.h"

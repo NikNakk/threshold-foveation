@@ -1,5 +1,5 @@
 // Copyright 2026 Nick Kennedy
-// SPDX-License-Identifier: LGPL-2.1-or-later
+// SPDX-License-Identifier: MIT
 // Angular rate profiles, extracted from Monado's u_foveation_angular.c (itself
 // ported from macOS-wine-xr graphics_native.m). Gaze filtering and fallback
 // policy stay in the runtime; this file only evaluates a resolved profile.

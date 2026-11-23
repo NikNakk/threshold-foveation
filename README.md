@@ -201,15 +201,14 @@ transport contract.
 
 Licences follow the code's origin, file by file:
 
-- MIT: the public header, source precedence (`foveation.c`), rate-map
-  descriptions and table layout (`rate_map.c`), build scaffolding and the
-  level-1 tests.
-- LGPL-2.1-or-later: the Metal adapters (`metal.m`, with coordinate-table
-  construction adapted from DXMT); the angular profile mathematics
-  (`profile_angular.c`, extracted from Monado's LGPL port of the macOS-wine-xr
-  policy), which is independent of the Metal code; and the profile tests and
-  reference data.
+- MIT: the public header, the whole portable core (source precedence in
+  `foveation.c`, angular profiles in `profile_angular.c`, rate-map descriptions
+  and table layout in `rate_map.c`), build scaffolding and all tests and
+  reference data. The profile code was extracted from LGPL Monado and
+  macOS-wine-xr files, but its author wrote all of it and relicenses it here.
+- LGPL-2.1-or-later: the Metal adapters (`metal.m`), whose coordinate-table
+  construction is adapted from DXMT.
 
-A Linux or Windows build therefore combines MIT and LGPL-2.1-or-later code; the
-macOS dylib also includes the Metal adapters. See file headers, `NOTICE`,
+A build with `-DTF_ENABLE_METAL=OFF` (Linux, Windows) is therefore MIT only;
+the macOS dylib also includes the LGPL Metal adapters. See file headers, `NOTICE`,
 `COPYING.LIB` and `LICENSE.MIT`.

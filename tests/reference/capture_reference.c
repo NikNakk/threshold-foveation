@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: LGPL-2.1-or-later
+// Copyright 2026 Nick Kennedy
+// SPDX-License-Identifier: MIT
 // Not built. Regenerates captured_arm64.inc from the original sources; see README.
 /* Reference capture: compiles the existing generators unchanged and prints
  * their outputs as C data. Sources:
