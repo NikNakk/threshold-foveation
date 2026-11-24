@@ -116,9 +116,20 @@ int main(int argc, char **argv) {
         assert(!tf_set_process_profile(NULL));
         assert(other_process(&process) == 1);
 
+        // Level 5: frames ended through one copy are counted by the other.
+        typedef uint64_t (*count_fn)(void);
+        count_fn other_count = (count_fn)dlsym(other, "tf_process_frame_count");
+        count_fn other_end = (count_fn)dlsym(other, "tf_end_process_frame");
+        assert(other_count && other_end);
+        assert(other_count() == 0 && tf_process_frame_count() == 0);
+        assert(tf_end_process_frame() == 1);
+        assert(other_count() == 1);
+        assert(other_end() == 2);
+        assert(tf_process_frame_count() == 2);
+
         [view release]; [texture release]; [map release]; [device release];
         unlink(path); rmdir(dir);
-        puts("PASS texture maps, texture profiles and the process profile shared by two library copies");
+        puts("PASS texture maps, texture profiles, the process profile and its frame count shared by two library copies");
     }
     return 0;
 }

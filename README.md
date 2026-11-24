@@ -91,6 +91,14 @@ such as Monado's accepted angle ranges and gaze step, stay with the caller.
   frame, so a driver compares rates before rebuilding maps, and switches maps only at a
   frame boundary of its own.
 
+**Level 5: the application's frames** (additive; ABI 1 unchanged)
+
+- `tf_end_process_frame` and `tf_process_frame_count`: the runtime counts the frames the
+  application finishes (at xrEndFrame), and a driver takes a new profile only at its
+  first frame-starting pass after the count changes, so passes of one frame never mix
+  maps. A driver's own presents need not line up with the runtime's frames. A count of 0
+  means no runtime counts them; a driver then keeps its own boundaries.
+
 Metal may quantize or otherwise alter requested rates. A `tf_rate_map_desc` is a
 request, not a description of the mapping actually used: rendering coordinates
 must always come from the native map.

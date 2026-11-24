@@ -7,6 +7,7 @@
 #import <Metal/Metal.h>
 #import <objc/runtime.h>
 #include <math.h>
+#include <stdatomic.h>
 #include <string.h>
 
 static char coordinate_buffers_key;
@@ -126,6 +127,41 @@ int tf_set_process_profile(const struct tf_image_profile *profile) {
         objc_setAssociatedObject(process, process_profile_key(), data, OBJC_ASSOCIATION_RETAIN);
     }
     return 0;
+}
+
+// The frame count is one 64-bit counter in a buffer hung off NSProcessInfo like the
+// process's profile. Each copy of the library looks it up once and then reads and
+// increments it atomically.
+static const void *process_frames_key(void) {
+    static SEL key;
+    if (!key) key = sel_registerName("org.threshold-foveation.process-frames.abi1");
+    return key;
+}
+
+static _Atomic uint64_t *process_frames(void) {
+    static _Atomic(_Atomic uint64_t *) counter;
+    _Atomic uint64_t *found = atomic_load_explicit(&counter, memory_order_acquire);
+    if (found) return found;
+    NSProcessInfo *process = [NSProcessInfo processInfo];
+    @synchronized(process) {
+        NSMutableData *data = objc_getAssociatedObject(process, process_frames_key());
+        if (!data) {
+            data = [NSMutableData dataWithLength:sizeof(uint64_t)];
+            objc_setAssociatedObject(process, process_frames_key(), data, OBJC_ASSOCIATION_RETAIN);
+        }
+        // Never resized or released, so the bytes stay where they are.
+        found = (_Atomic uint64_t *)data.mutableBytes;
+    }
+    atomic_store_explicit(&counter, found, memory_order_release);
+    return found;
+}
+
+uint64_t tf_end_process_frame(void) {
+    return atomic_fetch_add_explicit(process_frames(), 1, memory_order_acq_rel) + 1;
+}
+
+uint64_t tf_process_frame_count(void) {
+    return atomic_load_explicit(process_frames(), memory_order_acquire);
 }
 
 int tf_copy_process_profile(struct tf_image_profile *out) {

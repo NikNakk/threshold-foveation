@@ -11,7 +11,7 @@ extern "C" {
 #define TF_ABI_VERSION 1u
 // Feature level. 1: source precedence and Metal map helpers. 2: portable
 // geometry, angular profiles, rate-map descriptions and their Metal adapters.
-#define TF_API_LEVEL 4u
+#define TF_API_LEVEL 5u
 
 enum tf_source { TF_SOURCE_NONE, TF_SOURCE_EXPLICIT_FDM, TF_SOURCE_RUNTIME, TF_SOURCE_IMPLICIT };
 // Presence, not whether the map happens to reduce rate, determines precedence.
@@ -220,6 +220,24 @@ int tf_set_process_profile(const struct tf_image_profile *profile);
 // 0 when there is one (copied into out, out->struct_size set by the caller), 1 when none,
 // -1 on bad arguments.
 int tf_copy_process_profile(struct tf_image_profile *out);
+
+/*
+ * API level 5: the application's frames.
+ *
+ * A driver may change maps only between an application's frames, or passes drawn
+ * earlier in a frame are read through a map they were not drawn with. A driver sees only
+ * its own command stream, which does not say where a frame ends; its own presents (a
+ * desktop mirror) need not line up with the frames the runtime composites. The runtime
+ * knows: the application has finished a frame when it ends it (xrEndFrame), after its
+ * last image of the frame is released. It counts those frames for the process, and a
+ * driver takes a new profile only at its first frame-starting pass after the count
+ * changes. Shared by every copy of the library, like the process's profile.
+ */
+// Records that the application finished a frame. Returns the new count.
+uint64_t tf_end_process_frame(void);
+// Frames the application has finished; 0 while no runtime counts them, when a driver
+// keeps its own frame boundaries. Cheap enough to read at every render pass.
+uint64_t tf_process_frame_count(void);
 #ifdef __cplusplus
 }
 #endif
