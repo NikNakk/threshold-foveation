@@ -99,6 +99,18 @@ such as Monado's accepted angle ranges and gaze step, stay with the caller.
   maps. A driver's own presents need not line up with the runtime's frames. A count of 0
   means no runtime counts them; a driver then keeps its own boundaries.
 
+**Level 6: the process's profile shared with other processes** (additive; ABI 1 unchanged)
+
+- With `TF_PROCESS_PROFILE_SHARE=<name>` set for both processes, `tf_set_process_profile`
+  also writes the profile to a shared-memory object named for the user and `<name>`, and
+  `tf_copy_process_profile` in a process with no profile of its own returns it. For an
+  application whose OpenXR session runs in a helper process while another process
+  renders (a VR mod's helper, for example): the runtime publishes in the helper, the
+  renderer's driver reads it there. No functions are added.
+- A shared profile counts only while its publisher is alive and has published in the
+  last two seconds, and is never returned to the publisher. Frame counts stay per
+  process, so the renderer's driver keeps its own frame boundaries.
+
 Metal may quantize or otherwise alter requested rates. A `tf_rate_map_desc` is a
 request, not a description of the mapping actually used: rendering coordinates
 must always come from the native map.

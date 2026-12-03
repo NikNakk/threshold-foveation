@@ -11,7 +11,7 @@ extern "C" {
 #define TF_ABI_VERSION 1u
 // Feature level. 1: source precedence and Metal map helpers. 2: portable
 // geometry, angular profiles, rate-map descriptions and their Metal adapters.
-#define TF_API_LEVEL 5u
+#define TF_API_LEVEL 6u
 
 enum tf_source { TF_SOURCE_NONE, TF_SOURCE_EXPLICIT_FDM, TF_SOURCE_RUNTIME, TF_SOURCE_IMPLICIT };
 // Presence, not whether the map happens to reduce rate, determines precedence.
@@ -238,6 +238,23 @@ uint64_t tf_end_process_frame(void);
 // Frames the application has finished; 0 while no runtime counts them, when a driver
 // keeps its own frame boundaries. Cheap enough to read at every render pass.
 uint64_t tf_process_frame_count(void);
+
+/*
+ * API level 6: the process's profile shared with other processes.
+ *
+ * Some applications run their OpenXR session in another process than the one that
+ * renders: a game whose VR mod submits the eyes from a helper process, for example. The
+ * runtime publishes its profile in the helper, and the renderer's driver finds none.
+ * With TF_PROCESS_PROFILE_SHARE=<name> (1-64 of [A-Za-z0-9._-]) in the environment of
+ * both processes, tf_set_process_profile also writes the profile into a shared-memory
+ * object named for the user and <name>, and tf_copy_process_profile in a process with
+ * no profile of its own returns the shared one. No functions are added; drivers and
+ * runtimes need no change.
+ *
+ * A shared profile is returned only while its publisher is alive and has published in
+ * the last two seconds, and never to the publisher itself. The frame count (level 5)
+ * stays per process: a renderer in another process keeps its own frame boundaries.
+ */
 #ifdef __cplusplus
 }
 #endif

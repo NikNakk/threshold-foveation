@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Coordinate-table construction is adapted from the experimental DXMT path.
 #include "threshold_foveation.h"
+#include "process_share.h"
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #import <objc/runtime.h>
@@ -126,6 +127,7 @@ int tf_set_process_profile(const struct tf_image_profile *profile) {
     @synchronized(process) {
         objc_setAssociatedObject(process, process_profile_key(), data, OBJC_ASSOCIATION_RETAIN);
     }
+    tf_share_publish(profile); // level 6: TF_PROCESS_PROFILE_SHARE
     return 0;
 }
 
@@ -178,7 +180,9 @@ int tf_copy_process_profile(struct tf_image_profile *out) {
         out->struct_size = size;
     }
     [data release];
-    return found ? 0 : 1;
+    // Level 6: with no profile of its own, the process takes the one another process of
+    // the application shares (TF_PROCESS_PROFILE_SHARE).
+    return found ? 0 : tf_share_copy(out);
 }
 
 int tf_metal_copy_texture_profile(void *object, struct tf_image_profile *out) {
